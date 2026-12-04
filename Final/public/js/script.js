@@ -1,4 +1,4 @@
-const themeButton = document.getElementById('themeButton');
+const themeButton = document.querySelector('#themeButton');
 let theme = localStorage.getItem('umaTheme') || 'light';
 document.documentElement.setAttribute('data-bs-theme', theme);
 
@@ -14,76 +14,117 @@ themeButton.addEventListener('click', () => {
     showTheme();
 });
 
-const charactersContainer = document.getElementById('characters');
+function usePlaceholder(image) {
+    if (image.getAttribute('src') !== '/images/placeholder.svg') {
+        image.src = '/images/placeholder.svg';
+    }
+}
+
+for (let image of document.querySelectorAll('.character-image, .character-full')) {
+    image.addEventListener('error', () => usePlaceholder(image));
+    // Also catch images that failed before this script started.
+    if (image.complete && image.naturalWidth === 0) {
+        usePlaceholder(image);
+    }
+}
+
+const charactersContainer = document.querySelector('#characters');
 let characters = [];
 let currentPage = 1;
 const pageSize = 10;
 
 function showCharacters() {
-    const search = document.getElementById('search').value.toLowerCase();
-    const sort = document.getElementById('sort').value;
-    const japanese = document.getElementById('japaneseNames').checked;
-    let filtered = characters.filter(item =>
-        (item.name_en || '').toLowerCase().includes(search) || (item.name_jp || '').includes(search)
-    );
+    let search = document.querySelector('#search').value.toLowerCase();
+    let sort = document.querySelector('#sort').value;
+    let japanese = document.querySelector('#japaneseNames').checked;
+    let filtered = [];
 
-    if (sort === 'az') filtered.sort((a, b) => a.name_en.localeCompare(b.name_en));
-    if (sort === 'za') filtered.sort((a, b) => b.name_en.localeCompare(a.name_en));
-    if (sort === 'id') filtered.sort((a, b) => a.id - b.id);
+    for (let item of characters) {
+        let name = (item.name_en || '').toLowerCase();
+        let japaneseName = item.name_jp || '';
+        if (name.includes(search) || japaneseName.includes(search)) {
+            filtered.push(item);
+        }
+    }
 
+    if (sort === 'az') {
+        filtered.sort((a, b) => a.name_en.localeCompare(b.name_en));
+    } else if (sort === 'za') {
+        filtered.sort((a, b) => b.name_en.localeCompare(a.name_en));
+    } else if (sort === 'id') {
+        filtered.sort((a, b) => a.id - b.id);
+    }
+
+    // Keep the page number in range when the search returns fewer characters.
     const totalPages = Math.max(1, Math.ceil(filtered.length / pageSize));
     currentPage = Math.min(currentPage, totalPages);
     const start = (currentPage - 1) * pageSize;
     charactersContainer.innerHTML = '';
 
-    for (const item of filtered.slice(start, start + pageSize)) {
-        const column = document.createElement('article');
+    for (let i = start; i < start + pageSize && i < filtered.length; i++) {
+        let item = filtered[i];
+        let column = document.createElement('article');
         column.className = 'col';
-        const link = document.createElement('a');
+        let link = document.createElement('a');
         link.className = 'character-card text-center';
         link.href = '/character/' + item.id;
-        const img = document.createElement('img');
+        let img = document.createElement('img');
         img.className = 'character-image mb-2';
+        img.addEventListener('error', () => usePlaceholder(img));
         img.src = item.thumb_img || '/images/placeholder.svg';
         img.alt = item.name_en;
-        img.onerror = () => { img.onerror = null; img.src = '/images/placeholder.svg'; };
-        const name = document.createElement('p');
+        let name = document.createElement('p');
         name.className = 'mb-0';
         name.textContent = japanese && item.name_jp ? item.name_jp : item.name_en;
         link.append(img, name);
-        column.appendChild(link);
-        charactersContainer.appendChild(column);
+        column.append(link);
+        charactersContainer.append(column);
     }
 
-    document.getElementById('message').textContent = filtered.length + ' characters found';
-    document.getElementById('pageNumber').textContent = 'Page ' + currentPage + ' of ' + totalPages;
-    document.getElementById('previous').disabled = currentPage === 1;
-    document.getElementById('next').disabled = currentPage === totalPages;
+    document.querySelector('#message').textContent = filtered.length + ' characters found';
+    document.querySelector('#pageNumber').textContent = 'Page ' + currentPage + ' of ' + totalPages;
+    document.querySelector('#previous').disabled = currentPage === 1;
+    document.querySelector('#next').disabled = currentPage === totalPages;
 }
 
 async function setupHome() {
-    const search = document.getElementById('search');
-    const sort = document.getElementById('sort');
+    let search = document.querySelector('#search');
+    let sort = document.querySelector('#sort');
     sort.value = localStorage.getItem('umaSort') || 'az';
-    document.getElementById('filterForm').addEventListener('submit', event => event.preventDefault());
-    search.addEventListener('input', () => { currentPage = 1; showCharacters(); });
+    document.querySelector('#filterForm').addEventListener('submit', event => event.preventDefault());
+    search.addEventListener('input', () => {
+        currentPage = 1;
+        showCharacters();
+    });
     sort.addEventListener('change', () => {
         localStorage.setItem('umaSort', sort.value);
         currentPage = 1;
         showCharacters();
     });
-    document.getElementById('japaneseNames').addEventListener('change', showCharacters);
-    document.getElementById('previous').addEventListener('click', () => { currentPage--; showCharacters(); });
-    document.getElementById('next').addEventListener('click', () => { currentPage++; showCharacters(); });
+    document.querySelector('#japaneseNames').addEventListener('change', showCharacters);
+    document.querySelector('#previous').addEventListener('click', () => {
+        currentPage--;
+        showCharacters();
+    });
+    document.querySelector('#next').addEventListener('click', () => {
+        currentPage++;
+        showCharacters();
+    });
 
     try {
+        // Load the list once so search and sorting don't need more requests.
+        // Like the class example, get JSON from our server before updating the page.
         const response = await fetch('/api/characters');
-        if (!response.ok) throw new Error('API failed');
+        if (!response.ok) {
+            throw new Error('API failed');
+        }
         characters = await response.json();
         showCharacters();
-    } catch (err) {
-        document.getElementById('message').textContent = 'Characters could not be loaded.';
+    } catch {
+        document.querySelector('#message').textContent = 'Characters could not be loaded.';
     }
 }
 
-if (charactersContainer) setupHome();
+if (charactersContainer) {
+    setupHome();
+}

@@ -53,6 +53,7 @@ function isAuthenticated(req, res, next) {
     next();
 }
 
+// A protected form must send the token from the current login session.
 function checkToken(req, res, next) {
     let savedToken = req.session.authToken || '';
     let givenToken = String(req.body?.authToken || '');
@@ -71,9 +72,12 @@ function checkToken(req, res, next) {
     next();
 }
 
-function showError(res, err) {
-    console.error('Server error:', err);
-    res.status(500).render('error.ejs', {title: 'Error'});
+function endSession(req, res, next) {
+    req.session.destroy(err => {
+        if (err) return next(err);
+        res.clearCookie('connect.sid');
+        res.redirect('/');
+    });
 }
 
 function imageUrl(value) {
@@ -107,6 +111,7 @@ async function getCharacters() {
         }));
         lastLoaded = Date.now();
 
+        // Save the characters so likes and comments can link to them by ID.
         let values = characters.map(item => [item.id, item.name_en.substring(0, 100), item.thumb_img.substring(0, 500)]);
         await pool.query('INSERT INTO umas (umaId, name, img) VALUES ? ON DUPLICATE KEY UPDATE name = VALUES(name), img = VALUES(img);', [values]);
 
@@ -146,6 +151,7 @@ async function getDetails(id) {
             const data = await response.json();
             const groups = Array.isArray(data) ? data : (data.images || data.data || []);
             if (Array.isArray(groups)) {
+                // Try standing or full-body art before the other images.
                 const ordered = [...groups].sort((a, b) => {
                     const score = item => /full|standing|official|body|portrait|uniform/i.test(item.label_en || item.label || '') ? 1 : 0;
                     return score(b) - score(a);
@@ -169,14 +175,25 @@ async function getDetails(id) {
 }
 
 async function getProfileData(req, res, userId, isOwner) {
-    const [users] = await pool.query('SELECT userId, username, email, profilePicture FROM users WHERE userId = ?;', [userId]);
+    let userQuery = 'SELECT userId, username, email, profilePicture FROM users WHERE userId = ?;';
+    let params = [userId];
+    const [users] = await pool.query(userQuery, params);
 
     if (users.length === 0) {
         return res.status(404).render('error.ejs', {title: 'Not Found'});
     }
 
-    const [comments] = await pool.query('SELECT comments.commentId, comments.comment, umas.umaId, umas.name FROM comments JOIN umas ON comments.umaId = umas.umaId WHERE comments.userId = ? ORDER BY comments.commentId DESC;', [userId]);
-    const [liked] = await pool.query('SELECT umas.umaId, umas.name FROM likes JOIN umas ON likes.umaId = umas.umaId WHERE likes.userId = ?;', [userId]);
+    let commentsQuery = 'SELECT comments.commentId, comments.comment, umas.umaId, umas.name FROM comments JOIN umas ON comments.umaId = umas.umaId WHERE comments.userId = ? ORDER BY comments.commentId DESC;';
+    let likesQuery = 'SELECT umas.umaId, umas.name FROM likes JOIN umas ON likes.umaId = umas.umaId WHERE likes.userId = ?;';
+    const [comments] = await pool.query(commentsQuery, params);
+    const [liked] = await pool.query(likesQuery, params);
+
+    let error = '';
+    if (req.query.error === 'delete') {
+        error = 'Type DELETE to confirm account deletion.';
+    } else if (req.query.error) {
+        error = 'Please check the entered values.';
+    }
 
     res.render('profile.ejs', {
         title: 'Profile',
@@ -184,7 +201,7 @@ async function getProfileData(req, res, userId, isOwner) {
         comments,
         liked,
         isOwner,
-        error: req.query.error === 'delete' ? 'Type DELETE to confirm account deletion.' : (req.query.error ? 'Please check the entered values.' : ''),
+        error,
         message: req.query.saved ? 'Profile updated.' : ''
     });
 }
@@ -193,7 +210,7 @@ app.get('/', (req, res) => {
     res.render('home.ejs', {title: 'Home'});
 });
 
-app.get('/api/characters', async(req, res) => {
+app.get('/api/characters', async (req, res) => {
     try {
         let list = await getCharacters();
         res.json(list);
@@ -203,122 +220,122 @@ app.get('/api/characters', async(req, res) => {
     }
 });
 
-app.get('/character/:id', async(req, res) => {
+app.get('/character/:id', async (req, res) => {
     let id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) {
         return res.status(404).render('error.ejs', {title: 'Not Found'});
     }
 
-    try {
-        const list = await getCharacters();
-        const [rows] = await pool.query('SELECT * FROM umas WHERE umaId = ?;', [id]);
-        if (rows.length === 0) return res.status(404).render('error.ejs', {title: 'Not Found'});
-
-        const extra = await getDetails(id);
-        const [comments] = await pool.query('SELECT comments.commentId, comments.comment, users.userId, users.username FROM comments JOIN users ON comments.userId = users.userId WHERE comments.umaId = ? ORDER BY comments.commentId DESC;', [id]);
-        const [likedBy] = await pool.query('SELECT users.userId, users.username FROM likes JOIN users ON likes.userId = users.userId WHERE likes.umaId = ?;', [id]);
-        let item = list.find(row => Number(row.id) === id);
-        let character = {
-            id,
-            name: item?.name_en || rows[0].name,
-            japanese: item?.name_jp || '',
-            image: extra.fullImage || imageUrl(rows[0].img) || '/images/placeholder.svg',
-            description: extra.description || rows[0].description || 'No description available from Umapyoi yet.'
-        };
-        let userLiked = req.session.user ? likedBy.some(row => row.userId === req.session.user.userId) : false;
-
-        res.render('character.ejs', {title: character.name, character, comments, likedBy, userLiked});
-    } catch (err) {
-        showError(res, err);
+    const list = await getCharacters();
+    let params = [id];
+    let characterQuery = 'SELECT * FROM umas WHERE umaId = ?;';
+    const [rows] = await pool.query(characterQuery, params);
+    if (rows.length === 0) {
+        return res.status(404).render('error.ejs', {title: 'Not Found'});
     }
+
+    const extra = await getDetails(id);
+    let commentsQuery = 'SELECT comments.commentId, comments.comment, users.userId, users.username FROM comments JOIN users ON comments.userId = users.userId WHERE comments.umaId = ? ORDER BY comments.commentId DESC;';
+    let likesQuery = 'SELECT users.userId, users.username FROM likes JOIN users ON likes.userId = users.userId WHERE likes.umaId = ?;';
+    const [comments] = await pool.query(commentsQuery, params);
+    const [likedBy] = await pool.query(likesQuery, params);
+
+    let item = list.find(row => Number(row.id) === id);
+    let character = {
+        id,
+        name: item?.name_en || rows[0].name,
+        japanese: item?.name_jp || '',
+        image: extra.fullImage || imageUrl(rows[0].img) || '/images/placeholder.svg',
+        description: extra.description || rows[0].description || 'No description available from Umapyoi yet.'
+    };
+
+    let userLiked = false;
+    if (req.session.user) {
+        for (let row of likedBy) {
+            if (row.userId === req.session.user.userId) {
+                userLiked = true;
+                break;
+            }
+        }
+    }
+
+    res.render('character.ejs', {title: character.name, character, comments, likedBy, userLiked});
 });
 
-app.post('/character/:id/like', isAuthenticated, checkToken, async(req, res) => {
+app.post('/character/:id/like', isAuthenticated, checkToken, async (req, res) => {
     let id = Number(req.params.id);
     if (!Number.isInteger(id) || id <= 0) return res.redirect('/');
 
-    try {
-        let userId = req.session.user.userId;
-        const [rows] = await pool.query('SELECT likeId FROM likes WHERE userId = ? AND umaId = ?;', [userId, id]);
+    let params = [req.session.user.userId, id];
+    let likesQuery = 'SELECT likeId FROM likes WHERE userId = ? AND umaId = ?;';
+    const [rows] = await pool.query(likesQuery, params);
 
-        if (rows.length > 0) {
-            await pool.query('DELETE FROM likes WHERE userId = ? AND umaId = ?;', [userId, id]);
-        } else {
-            await pool.query('INSERT IGNORE INTO likes (userId, umaId) VALUES (?, ?);', [userId, id]);
-        }
-
-        res.redirect('/character/' + id);
-    } catch (err) {
-        showError(res, err);
+    let sql;
+    if (rows.length > 0) {
+        sql = 'DELETE FROM likes WHERE userId = ? AND umaId = ?;';
+    } else {
+        sql = 'INSERT IGNORE INTO likes (userId, umaId) VALUES (?, ?);';
     }
+    await pool.query(sql, params);
+    res.redirect('/character/' + id);
 });
 
-app.post('/character/:id/comment', isAuthenticated, checkToken, async(req, res) => {
+app.post('/character/:id/comment', isAuthenticated, checkToken, async (req, res) => {
     let id = Number(req.params.id);
     let comment = String(req.body.comment || '').trim();
     if (!Number.isInteger(id) || id <= 0 || comment === '' || comment.length > 1000) {
         return res.redirect('/character/' + id);
     }
 
-    try {
-        let sql = 'INSERT INTO comments (userId, umaId, comment) VALUES (?, ?, ?);';
-        let params = [req.session.user.userId, id, comment];
-        await pool.query(sql, params);
-        res.redirect('/character/' + id);
-    } catch (err) {
-        showError(res, err);
-    }
+    let sql = 'INSERT INTO comments (userId, umaId, comment) VALUES (?, ?, ?);';
+    let params = [req.session.user.userId, id, comment];
+    await pool.query(sql, params);
+    res.redirect('/character/' + id);
 });
 
-app.get('/ranking', async(req, res) => {
-    try {
-        await getCharacters();
-        let sql = 'SELECT umas.umaId, umas.name, umas.img, COUNT(likes.likeId) AS totalLikes FROM umas LEFT JOIN likes ON umas.umaId = likes.umaId GROUP BY umas.umaId, umas.name, umas.img ORDER BY totalLikes DESC, umas.name ASC LIMIT 5;';
-        const [rows] = await pool.query(sql);
-        res.render('ranking.ejs', {title: 'Ranking', rows});
-    } catch (err) {
-        showError(res, err);
-    }
+app.get('/ranking', async (req, res) => {
+    await getCharacters();
+    let sql = 'SELECT umas.umaId, umas.name, umas.img, COUNT(likes.likeId) AS totalLikes FROM umas LEFT JOIN likes ON umas.umaId = likes.umaId GROUP BY umas.umaId, umas.name, umas.img ORDER BY totalLikes DESC, umas.name ASC LIMIT 5;';
+    const [rows] = await pool.query(sql);
+    res.render('ranking.ejs', {title: 'Ranking', rows});
 });
 
 app.get('/login', (req, res) => {
     res.render('login.ejs', {title: 'Log In', error: ''});
 });
 
-app.post('/login', async(req, res) => {
+app.post('/login', async (req, res, next) => {
     let email = String(req.body.email || '').trim();
     let password = String(req.body.password || '');
 
-    try {
-        let sql = 'SELECT userId, username, passwordHash FROM users WHERE email = ?;';
-        const [rows] = await pool.query(sql, [email]);
+    let sql = 'SELECT userId, username, passwordHash FROM users WHERE email = ?;';
+    let params = [email];
+    const [rows] = await pool.query(sql, params);
 
-        if (rows.length === 0 || !await bcrypt.compare(password, rows[0].passwordHash)) {
-            return res.status(401).render('login.ejs', {title: 'Log In', error: 'Incorrect email or password.'});
-        }
-
-        req.session.regenerate(err => {
-            if (err) return showError(res, err);
-
-            req.session.authenticated = true;
-            req.session.user = {userId: rows[0].userId, username: rows[0].username};
-            req.session.authToken = randomBytes(32).toString('hex');
-
-            req.session.save(err => {
-                if (err) return showError(res, err);
-                res.redirect('/');
-            });
-        });
-    } catch (err) {
-        showError(res, err);
+    if (rows.length === 0 || !(await bcrypt.compare(password, rows[0].passwordHash))) {
+        return res.status(401).render('login.ejs', {title: 'Log In', error: 'Incorrect email or password.'});
     }
+
+    // Start a fresh session after the password is checked.
+    req.session.regenerate(err => {
+        if (err) return next(err);
+
+        req.session.authenticated = true;
+        req.session.user = {userId: rows[0].userId, username: rows[0].username};
+        req.session.authToken = randomBytes(32).toString('hex');
+
+        req.session.save(err => {
+            if (err) return next(err);
+            res.redirect('/');
+        });
+    });
 });
 
 app.get('/register', (req, res) => {
     res.render('register.ejs', {title: 'Register', error: '', success: req.query.success === '1'});
 });
 
-app.post('/register', async(req, res) => {
+app.post('/register', async (req, res) => {
     let username = String(req.body.username || '').trim();
     let email = String(req.body.email || '').trim();
     let password = String(req.body.password || '');
@@ -341,44 +358,31 @@ app.post('/register', async(req, res) => {
         if (err.code === 'ER_DUP_ENTRY') {
             return res.status(400).render('register.ejs', {title: 'Register', error: 'Username or email already exists.', success: false});
         }
-        showError(res, err);
+        throw err;
     }
 });
 
-app.post('/logout', isAuthenticated, checkToken, (req, res) => {
-    req.session.destroy(err => {
-        if (err) return showError(res, err);
-        res.clearCookie('connect.sid');
-        res.redirect('/');
-    });
-});
+app.post('/logout', isAuthenticated, checkToken, endSession);
 
 app.get('/profile', isAuthenticated, (req, res) => {
     res.redirect('/settings');
 });
 
-app.get('/settings', isAuthenticated, async(req, res) => {
-    try {
-        await getProfileData(req, res, req.session.user.userId, true);
-    } catch (err) {
-        showError(res, err);
-    }
+app.get('/settings', isAuthenticated, async (req, res) => {
+    await getProfileData(req, res, req.session.user.userId, true);
 });
 
-app.get('/profile/:id', async(req, res) => {
+app.get('/profile/:id', async (req, res) => {
     let userId = Number(req.params.id);
     if (!Number.isInteger(userId) || userId <= 0) {
         return res.status(404).render('error.ejs', {title: 'Not Found'});
     }
 
-    try {
-        await getProfileData(req, res, userId, req.session.user?.userId === userId);
-    } catch (err) {
-        showError(res, err);
-    }
+    let isOwner = req.session.user && req.session.user.userId === userId;
+    await getProfileData(req, res, userId, isOwner);
 });
 
-app.post('/settings', isAuthenticated, checkToken, async(req, res) => {
+app.post('/settings', isAuthenticated, checkToken, async (req, res) => {
     let username = String(req.body.username || '').trim();
     let email = String(req.body.email || '').trim();
     let picture = String(req.body.profilePicture || '').trim();
@@ -395,11 +399,11 @@ app.post('/settings', isAuthenticated, checkToken, async(req, res) => {
         res.redirect('/settings?saved=1');
     } catch (err) {
         if (err.code === 'ER_DUP_ENTRY') return res.redirect('/settings?error=1');
-        showError(res, err);
+        throw err;
     }
 });
 
-app.post('/settings/delete', isAuthenticated, checkToken, async(req, res) => {
+app.post('/settings/delete', isAuthenticated, checkToken, async (req, res, next) => {
     if (req.body.confirmation !== 'DELETE') {
         return res.redirect('/settings?error=delete');
     }
@@ -408,6 +412,7 @@ app.post('/settings/delete', isAuthenticated, checkToken, async(req, res) => {
 
     try {
         connection = await pool.getConnection();
+        // Delete the likes, comments, and account together so none are left behind.
         await connection.beginTransaction();
 
         let userId = req.session.user.userId;
@@ -417,47 +422,41 @@ app.post('/settings/delete', isAuthenticated, checkToken, async(req, res) => {
         await connection.query('DELETE FROM users WHERE userId = ?;', [userId]);
 
         await connection.commit();
-
-        req.session.destroy(err => {
-            if (err) return showError(res, err);
-            res.clearCookie('connect.sid');
-            res.redirect('/');
-        });
     } catch (err) {
         if (connection) {
             await connection.rollback();
         }
-        showError(res, err);
+        throw err;
     } finally {
         if (connection) {
             connection.release();
         }
     }
+    endSession(req, res, next);
 });
 
-app.post('/comments/:id/edit', isAuthenticated, checkToken, async(req, res) => {
+app.post('/comments/:id/edit', isAuthenticated, checkToken, async (req, res) => {
     let comment = String(req.body.comment || '').trim();
     if (!comment || comment.length > 1000) return res.redirect('/settings');
 
-    try {
-        let sql = 'UPDATE comments SET comment = ? WHERE commentId = ? AND userId = ?;';
-        let params = [comment, req.params.id, req.session.user.userId];
-        await pool.query(sql, params);
-        res.redirect('/settings');
-    } catch (err) {
-        showError(res, err);
-    }
+    // The user ID makes sure people can only edit their own comments.
+    let sql = 'UPDATE comments SET comment = ? WHERE commentId = ? AND userId = ?;';
+    let params = [comment, req.params.id, req.session.user.userId];
+    await pool.query(sql, params);
+    res.redirect('/settings');
 });
 
-app.post('/comments/:id/delete', isAuthenticated, checkToken, async(req, res) => {
-    try {
-        let sql = 'DELETE FROM comments WHERE commentId = ? AND userId = ?;';
-        let params = [req.params.id, req.session.user.userId];
-        await pool.query(sql, params);
-        res.redirect('/settings');
-    } catch (err) {
-        showError(res, err);
-    }
+app.post('/comments/:id/delete', isAuthenticated, checkToken, async (req, res) => {
+    let sql = 'DELETE FROM comments WHERE commentId = ? AND userId = ?;';
+    let params = [req.params.id, req.session.user.userId];
+    await pool.query(sql, params);
+    res.redirect('/settings');
+});
+
+app.use((err, req, res, next) => {
+    if (res.headersSent || err.status < 500) return next(err);
+    console.error('Server error:', err);
+    res.status(500).render('error.ejs', {title: 'Error'});
 });
 
 app.listen(3000, () => {
