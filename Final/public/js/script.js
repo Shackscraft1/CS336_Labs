@@ -113,7 +113,7 @@ async function setupHome() {
 
     try {
         // Load the list once so search and sorting don't need more requests.
-        // Like the class example, get JSON from our server before updating the page.
+        //get JSON from our server before updating the page.
         const response = await fetch('/api/characters');
         if (!response.ok) {
             throw new Error('API failed');
